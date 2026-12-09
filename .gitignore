@@ -1,0 +1,11 @@
+private_docs/
+.projectmem/
+.projectmem/events.jsonl
+.projectmem/watch.pid
+.projectmem/watch.log
+.projectmem/structure.json
+.vscode/
+.github/
+.codegraph/
+__pycache__/
+*.pyc
