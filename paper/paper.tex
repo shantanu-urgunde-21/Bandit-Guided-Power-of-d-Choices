@@ -1,0 +1,202 @@
+\documentclass[10pt,twocolumn]{article}
+\usepackage[margin=0.75in]{geometry}
+\usepackage{amsmath,amssymb,graphicx}
+
+\title{Bandit-Guided Power-of-$d$-Choices: Two-Stage Load Balancing for Unknown, Non-Stationary Heterogeneous Queues}
+\author{BG-P2C Research Prototype}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Load balancing across parallel single-server FIFO queues with unknown, heterogeneous, and time-varying service rates $\mu_1(t), \dots, \mu_N(t)$ challenges both classical Power-of-$d$-Choices (P2C) and multi-armed bandits. Uniform P2C traps jobs on slow servers through blind Stage~1 sampling, production Peak EWMA suffers from uniform probing collisions and latency-induced feedback loops under heavy tails, and open-loop queueing bandits suffer delay-induced herding or high tail latency without live queue probes. We design and evaluate \textbf{Bandit-Guided Power-of-$d$-Choices (BG-P2C)}, which decouples slow-timescale non-stationary capacity estimation from fast-timescale live queue-weighted dispatch. Across 20-seed Common Random Numbers discrete-event simulations, BG-P2C matches Oracle Weighted P2C within 7--10\% at $10\times$ skew (reducing p99 latency by $>120\times$ vs.\ Uniform P2C and Peak EWMA), recovers $3\times$--$9\times$ faster after abrupt server degradation and restoration via sliding-window multiplicative UCB, and remains robust across $N \in \{10, 20, 50\}$, high load ($\rho = 0.92$), heavy-tailed Pareto jobs ($\alpha \in \{2.1, 1.5\}$), and sojourn-only observability.
+\end{abstract}
+
+\section{Introduction}
+
+Randomized Power-of-$d$-Choices (P2C) load balancers~\cite{mitzenmacher2001} probe $d=2$ random servers and route arrivals to the shortest queue, reducing waiting times exponentially relative to open-loop routing in homogeneous fleets. However, real server pools exhibit persistent heterogeneity and abrupt non-stationary capacity shifts (noisy neighbors, thermal throttling, and recovery). In this regime, existing approaches leave a fundamental gap:
+
+\begin{enumerate}
+    \item \textbf{Uniform P2C} samples $d=2$ servers uniformly. Under $M_{\text{slow}}$ slow servers, both probes land on slow servers with probability $\binom{M_{\text{slow}}}{2}/\binom{N}{2}$ ($6.67\%$ for $M_{\text{slow}}=3, N=10$), while single-slow-server pairs continually refill idle slow queues, pinning slow servers near saturation.
+    \item \textbf{P2C + Peak EWMA} (used in Linkerd and Finagle) replaces raw queue length with asymmetric latency-weighted queue cost, but still samples candidates uniformly in Stage~1 and conflates queueing delay with intrinsic service speed.
+    \item \textbf{Queueing Bandits}~\cite{choudhury2021,krishnasamy2021} learn unknown rates $\hat{\mu}_k$ via open-loop weighted random routing (forgoing live queue probes) and assume stationary service rates.
+\end{enumerate}
+
+Standard multi-armed bandits fail directly on queues due to \emph{endogenous utilization feedback} (busier fast servers incur higher sojourn time $W_k \approx (\mu_k - \lambda_k)^{-1}$), \emph{feedback delay} (causing herding oscillations when routing deterministically without queue probes), and \emph{sample-rate asymmetry} (slow servers are probed rarely and go stale).
+
+\textbf{Contributions.} We formalize BG-P2C with an explicit dispatch/departure observability contract, build a deterministic virtual-time discrete-event simulator (DES) supporting processor-rate scaling on in-flight jobs, calibrate all five mandatory baselines (including $M/M/1$ KKT water-filling), and evaluate BG-P2C over 20-seed sweeps across skew, load, non-stationarity, exploration floor $\gamma$, fan-out $d$, fleet scale $N$, and heavy-tailed Pareto workloads.
+
+\section{System Model \& Observability Contract}
+
+We consider $N$ parallel single-server FIFO queues indexed $k \in \{1, \dots, N\}$ receiving Poisson arrivals at rate $\lambda > 0$. Each job $n$ carries unit-mean intrinsic work $S_n$ ($\mathbb{E}[S_n] = 1$), drawn either from $\text{Exp}(1)$ or Type-I Pareto ($\alpha > 1$, scale $x_m = \frac{\alpha - 1}{\alpha}$). Server $k$ processes work at piecewise-constant rate $\mu_k(t) > 0$, changing only at discrete \texttt{REGIME\_SHIFT} events while maintaining global stability $\lambda < \sum_{k=1}^N \mu_k(t)$.
+
+When a rate shift occurs at $t_{\text{shift}}$ on a busy server $k$ scheduled to depart at $t_{\text{dep,old}}$, remaining work $r = \max(0, (t_{\text{dep,old}} - t_{\text{shift}})\mu_k^{\text{old}})$ is immediately rescaled to depart at:
+\begin{equation}
+    t_{\text{dep,new}} = t_{\text{shift}} + \frac{r}{\mu_k^{\text{new}}}.
+\end{equation}
+
+\subsection{Explicit Observability Contract}
+Our simulator enforces strict structural isolation between policies and hidden ground truth:
+\begin{itemize}
+    \item \textbf{Dispatch:} A policy may inspect live queue lengths $Q_k(t_{\text{arr}})$ (in-service plus waiting jobs) for at most $d$ distinct servers; exceeding this budget raises a runtime violation. Ground-truth $\mu(t)$ is hidden except to the Oracle upper bound.
+    \item \textbf{Departure Regime A (Service-Time):} Policy observes exact realized service duration $X_{k,n} = t_{\text{dep},n} - t_{\text{start},n}$.
+    \item \textbf{Departure Regime B (Sojourn-Only):} Realized service time is withheld (\texttt{None}); policy observes only end-to-end sojourn time $W_{k,n} = t_{\text{dep},n} - t_{\text{arr},n}$ alongside its dispatch-time probe $Q_k(t_{\text{arr},n})$.
+\end{itemize}
+
+\subsection{Regime B Estimation, Invert-Once Rule, and No IPW}
+Rather than relying on single-dispatcher Lindley inter-departure reconstruction (which collapses Regime~B back to Regime~A when there is no background traffic), Regime~B uses the queue-normalized sojourn proxy:
+\begin{equation}
+    \tilde{X}_{k,n} = \frac{W_{k,n}}{Q_k(t_{\text{arr},n}) + 1}.
+\end{equation}
+Under $M/M/1$ (exponential work), memorylessness guarantees that the job in service has expected residual work $1/\mu_k$, so $\mathbb{E}[\tilde{X}_{k,n} \mid Q_k(t_{\text{arr},n})] = 1/\mu_k$ is strictly unbiased even under unobserved background traffic. Under $M/G/1$ (heavy-tailed Pareto) with $Q_k(t_{\text{arr},n}) > 0$, the inspection paradox inflates residual service time to $\frac{\mathbb{E}[S^2]}{2\mathbb{E}[S]\mu_k} > \frac{1}{\mu_k}$, conservatively underestimating $\mu_k$, while empty-queue arrivals ($Q_k = 0$) remain exact.
+
+We enforce two estimator invariants: (i) \textbf{Invert once}: maintain a non-stationary mean $\hat{s}_k(t)$ over service-time samples $Y_{k,m} \in \{X_{k,m}, \tilde{X}_{k,m}\}$ and set $\hat{\mu}_k(t) = 1/\hat{s}_k(t)$ rather than averaging $1/Y_{k,m}$; (ii) \textbf{No IPW}: because $\mu_k$ is an intrinsic server property independent of dispatch selection, $\mathbb{E}[Y_{k,m} \mid a_t = k] = 1/\mu_k$ has zero conditional-mean bias in Regime~A and $M/M/1$ Regime~B. Inverse propensity weighting inflates variance on rare arms; sample-rate asymmetry is instead addressed via exploration floor $\gamma$ and UCB optimism.
+
+\section{Two-Stage BG-P2C Algorithm}
+
+BG-P2C decouples slow-timescale rate tracking from fast-timescale queue balancing.
+
+\subsection{Non-Stationary Rate Trackers \& Multiplicative UCB}
+We study two trackers indexed by global departure count $m$:
+\begin{itemize}
+    \item \textbf{D-UCB ($\beta \in (0,1)$):} Maintains underflow-safe running mean $\hat{s}_k$ and lazily decayed effective count $n_{\text{eff},k} \leftarrow \beta^{\Delta m} n_{\text{eff},k}$ in $O(1)$ per departure.
+    \item \textbf{SW-UCB (window $W_{\text{win}}$):} Computes $\hat{s}_k$ over arm $k$'s samples within the most recent $W_{\text{win}}$ global departures. If arm $k$'s window empties ($n_{\text{eff},k} = 0$), $\hat{s}_k$ reverts to the active fleet mean until re-sampled.
+\end{itemize}
+By delta-method inversion of $\hat{s}_k$, $\text{SE}(\hat{\mu}_k) \propto \mu_k$. Additive UCB bonuses therefore over-inflate slow servers relative to fast ones. We use a scale-invariant multiplicative UCB score with count floor $\epsilon = 0.5$:
+\begin{equation}
+    \tilde{\mu}_k(t) = \hat{\mu}_k(t)\left(1 + c\sqrt{\frac{\ln \max(e, N_{\text{eff}}(t))}{\max(n_{\text{eff}, k}(t), \epsilon)}}\right),
+\end{equation}
+where $N_{\text{eff}}(t) = \sum_{j=1}^N n_{\text{eff},j}(t)$ and $c = 0.25$. For fleet scaling across $N$, memory scales linearly with $N$ ($\beta = 1 - \frac{1}{20N}$, $W_{\text{win}} = 50N$).
+
+\subsection{Stage 1 Probing and Stage 2 Dispatch}
+\begin{enumerate}
+    \item \textbf{Stage 1:} Construct probing distribution with exploration floor $\gamma \in [0, 1)$ (default $\gamma = 0.05$):
+    \begin{equation}
+        p_{t,k} = (1 - \gamma)\frac{\tilde{\mu}_k(t)}{\sum_{j=1}^N \tilde{\mu}_j(t)} + \frac{\gamma}{N}.
+    \end{equation}
+    Sample $d$ distinct candidate servers $S_t$ sequentially without replacement (Plackett--Luce) from $p_t$.
+    \item \textbf{Stage 2:} Probe $Q_k(t)$ only for $k \in S_t$, and dispatch using the point estimate $\hat{\mu}_k(t)$ (avoiding saturation-inducing optimism inside $\arg\min$):
+    \begin{equation}
+        a_t = \arg\min_{k \in S_t} \frac{Q_k(t) + 1}{\hat{\mu}_k(t)}.
+    \end{equation}
+\end{enumerate}
+
+\section{Simulator \& Baselines}
+
+We implement a virtual-time min-heap DES (\texttt{heapq}) in Python~3.12 with three-stream \texttt{SeedSequence} CRN (\texttt{arrival\_rng}, \texttt{work\_rng}, \texttt{policy\_rng}), $O(N)$ arrival streaming, and lazy versioned departure rescheduling. We compare BG-P2C against five baselines:
+\begin{enumerate}
+    \item \textbf{Oracle Weighted P2C:} True $\mu_k(t)$ in Stage~1 ($\gamma=0$) and Stage~2.
+    \item \textbf{Uniform P2C:} Uniform $d$-probing, $\arg\min Q_k(t)$.
+    \item \textbf{P2C + Peak EWMA:} Uniform $d$-probing with cost $L_k^{\text{PEWMA}}(t)(Q_k(t)+1)$, asymmetric EWMA update ($\tau_{\text{decay}}=20$), and idle decay ($\tau_{\text{idle}}=80$).
+    \item \textbf{Choudhury et al.~\cite{choudhury2021}:} Open-loop (`max\_probes=0`) KKT water-filling $p_k \propto \max(0, \tilde{\mu}_k - \nu\sqrt{\tilde{\mu}_k})$ ($\gamma=0, \beta=1$ stationary default; configurable $\gamma=0.05, \beta=0.995$ discounted variant).
+    \item \textbf{Pure Non-Stationary Bandit (Diagnostic):} Open-loop D-LCB over sojourn time; exhibits severe herding ($>1000\times$ mean latency blowup).
+\end{enumerate}
+
+\section{Evaluation}
+
+All experiments average 20 CRN seeds and report mean $\pm 95\%$ confidence intervals over post-warmup jobs ($25{,}000$ jobs with $5{,}000$ warmup for static sweeps; $30{,}000$ with $2{,}000$ warmup for non-stationary sweeps). Queue regret is $R(T) = \frac{1}{T-t_0}\int_{t_0}^T \sum_k (Q_k^\pi(t) - Q_k^{\text{Oracle}}(t))\,dt$.
+
+\subsection{Static Skew and System Load}
+
+\begin{table}[t]
+\centering
+\caption{Static Skew ($N=10$, $\rho=0.80$, 3 slow servers, 20 seeds).}
+\label{tab:skew}
+\footnotesize
+\begin{tabular}{lcccc}
+\hline
+Policy & \multicolumn{2}{c}{$5\times$ Skew ($\mu_s=0.2$)} & \multicolumn{2}{c}{$10\times$ Skew ($\mu_s=0.1$)} \\
+ & p99 & Q-Regret & p99 & Q-Regret \\
+\hline
+Oracle P2C & $9.60\pm0.14$ & $0.00$ & $9.02\pm0.19$ & $0.00$ \\
+Uniform P2C & $44.17\pm1.45$ & $12.41$ & $1181.5\pm83.0$ & $230.62$ \\
+Peak EWMA & $28.33\pm0.86$ & $6.25$ & $1224.4\pm72.0$ & $229.93$ \\
+Choudhury & $29.91\pm1.97$ & $19.93$ & $28.88\pm3.15$ & $25.97$ \\
+BG-P2C (D-UCB) & $\mathbf{10.58\pm0.31}$ & $\mathbf{1.11}$ & $\mathbf{9.67\pm0.25}$ & $\mathbf{0.83}$ \\
+BG-P2C (SW-UCB) & $12.16\pm0.38$ & $1.68$ & $19.30\pm1.68$ & $3.83$ \\
+BG-P2C (RegB D) & $10.74\pm0.26$ & $1.22$ & $9.83\pm0.27$ & $1.14$ \\
+\hline
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/fig1_skew_and_load.png}
+    \caption{(a) Tail latency across load $\rho \in \{0.60, 0.80, 0.92\}$ ($5\times$ skew). (b) $5\times$ vs.\ $10\times$ static skew p99 sojourn (log scale).}
+    \label{fig:skew_load}
+\end{figure}
+
+Table~\ref{tab:skew} and Fig.~\ref{fig:skew_load} demonstrate the Stage~1 collision cliff. At $10\times$ skew ($\mu_{\text{slow}}=0.1$, $\lambda=5.84$), uniform $d=2$ probing hits two slow servers on $6.67\%$ of arrivals ($0.389$ arrival rate vs.\ $0.300$ slow capacity), causing both Uniform P2C ($1181.5\pm83.0$) and Peak EWMA ($1224.4\pm72.0$) to collapse. By shifting Stage~1 weights toward estimated capacity, BG-P2C (D-UCB) achieves $9.67\pm0.25$ p99 ($1.07\times$ Oracle), and Regime~B sojourn-only observation tracks closely at $9.83\pm0.27$. Across the load sweep ($\rho=0.60 \to 0.92$, $5\times$ skew), BG-P2C (SW-UCB) reaches $16.95\pm0.71$ p99 at $\rho=0.92$ (vs.\ $14.68\pm0.62$ Oracle, $44.60\pm2.89$ Peak EWMA, $67.33\pm5.22$ Uniform P2C, and $112.54\pm50.90$ Choudhury).
+
+\subsection{Non-Stationary Degradation & Recovery}
+
+\begin{table}[t]
+\centering
+\caption{Non-Stationary Degradation ($t=1000$) and Recovery ($t=2500$), $N=10$, $\lambda=6.0$, 20 seeds.}
+\label{tab:ns}
+\footnotesize
+\begin{tabular}{lccc}
+\hline
+Policy & p99 & Q-Regret & RecTime \\
+\hline
+Oracle P2C & $7.61\pm0.11$ & $0.00\pm0.00$ & $25.9\pm0.8$ \\
+Uniform P2C & $29.03\pm0.78$ & $3.89\pm0.14$ & $25.9\pm0.8$ \\
+Peak EWMA & $15.35\pm0.56$ & $2.38\pm0.12$ & $33.1\pm6.1$ \\
+Choudhury (stat) & $746.16\pm19.03$ & $197.58\pm8.99$ & $1959.9\pm299.8$ \\
+Choudhury (disc) & $20.57\pm1.40$ & $10.14\pm0.48$ & $62.7\pm7.0$ \\
+BG-P2C (D-Point) & $8.34\pm0.14$ & $1.21\pm0.15$ & $548.7\pm232.5$ \\
+BG-P2C (D-UCB) & $8.39\pm0.14$ & $1.10\pm0.08$ & $197.0\pm68.3$ \\
+BG-P2C (SW-UCB) & $\mathbf{8.58\pm0.16}$ & $\mathbf{0.64\pm0.08}$ & $\mathbf{62.3\pm8.2}$ \\
+BG-P2C (RegB SW) & $8.59\pm0.15$ & $0.72\pm0.16$ & $58.3\pm7.3$ \\
+\hline
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/fig2_nonstationary_recovery.png}
+    \caption{Non-stationary tail latency and post-restoration recovery time to 24\% traffic share on restored servers.}
+    \label{fig:ns}
+\end{figure}
+
+Table~\ref{tab:ns} and Fig.~\ref{fig:ns} evaluate a mid-run drop of servers $0..2$ from $\mu=1.0$ to $0.2$ at $t=1000$ followed by restoration at $t=2500$, measuring recovery time until the 300-job rolling share on restored servers reaches $0.24$. Stationary Choudhury collapses ($746.16$ p99). Under exponential discounting ($\beta=0.995$), adding multiplicative UCB slashes BG-P2C recovery time by $2.79\times$ ($548.7 \to 197.0$). Sliding-window tracking (`SW-UCB`, $W_{\text{win}}=500$) evicts stale slow samples cleanly, cutting recovery time another $3.16\times$ to $62.3\pm8.2$ ($58.3\pm7.3$ under Regime~B) while holding p99 at $8.58\pm0.16$ and queue regret at $0.64\pm0.08$.
+
+\subsection{Exploration Floor $\gamma$, Fan-Out $d$, and Scale $N$}
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/fig3_gamma_ablation.png}
+    \caption{Exploration floor $\gamma$ ablation: (a) $\rho=0.92$ queue regret; (b) post-shift recovery time (`SW-UCB` vs.\ `SW-Point`).}
+    \label{fig:gamma}
+\end{figure}
+
+Fig.~\ref{fig:gamma} sweeps $\gamma \in \{0.0, 0.02, 0.05, 0.15, 0.30\}$. Two findings emerge: (1) Under sliding-window estimation at $\rho=0.92$, moderate exploration ($\gamma=0.05$--$0.30$) stabilizes slow-server sample counts inside the finite window, reducing queue regret from $3.48\pm1.23$ ($\gamma=0$) to $2.49\pm0.39$ ($\gamma=0.05$) and $1.09\pm0.64$ ($\gamma=0.30$), because Stage~2's queue-weighted tie-break still prevents overloading slow servers unless fast queues are deep; (2) Across all $\gamma > 0$, `SW-UCB` recovers faster than `SW-Point` ($59.0$--$66.1$ vs.\ $65.7$--$75.5$).
+
+Increasing probe fan-out from $d=2$ to $d=3$ ($N=10$, $5\times$ skew) improves `BG-P2C (D-UCB)` mean sojourn from $2.76\pm0.06$ to $2.34\pm0.05$ and p99 from $10.58\pm0.31$ to $8.93\pm0.17$, surpassing Oracle $d=2$ ($9.60\pm0.14$). Scaling fleet size to $N=20$ and $N=50$ ($30\%$ slow servers, $N$-scaled memory $\beta=1-\frac{1}{20N}$) preserves near-Oracle tail latency: at $N=50$, `BG-P2C (D-UCB, d=2)` achieves $10.03\pm0.12$ p99 vs.\ $8.94\pm0.10$ Oracle, $36.68\pm1.64$ Peak EWMA, and $50.53\pm1.72$ Uniform P2C.
+
+\subsection{Heavy-Tailed Pareto Workloads & Regime A vs.\ B}
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/fig4_pareto_and_scale.png}
+    \caption{(a) Pareto ($\alpha=2.1, 1.5$) p99 under Regimes~A and B (log scale). (b) Scaling across $N \in \{10, 20, 50\}$ and $d \in \{2, 3\}$.}
+    \label{fig:pareto_scale}
+\end{figure}
+
+Fig.~\ref{fig:pareto_scale}(a) stress-tests Type-I Pareto workloads ($\alpha=2.1$ finite variance; $\alpha=1.5$ infinite variance). At $\alpha=1.5$, asymmetric Peak EWMA jumps on single tail jobs and remains pinned on fast servers, triggering catastrophic p99 latency ($1752.79\pm1580.22$, mean $166.64\pm204.64$). BG-P2C averages service times before inverting, avoiding single-job poisoning: `BG-P2C (RegA D-UCB)` achieves $6.68\pm1.55$ mean and $88.71\pm37.62$ p99 (vs.\ Oracle $5.33\pm1.36$ / $59.06\pm25.30$). Under Regime~B, inspection-paradox residual bias degrades `BG-P2C (RegB SW-UCB)` modestly to $8.01\pm1.82$ mean and $93.69\pm33.46$ p99, still outperforming Uniform P2C ($276.51\pm99.82$) and Peak EWMA by $3\times$--$18\times$.
+
+\section{Limitations & Conclusion}
+
+BG-P2C assumes a single centralized dispatcher or independent capacity estimates; multi-dispatcher interference and adaptive window sizing ($W_{\text{win}}$ tuned online to shift frequency) remain open directions. Theoretically proving queue-length regret bounds for two-stage non-stationary P2C is natural future work. Overall, decoupling non-stationary capacity estimation from live queue-weighted dispatch eliminates both P2C slow-server trapping and bandit herding across stationary, dynamic, and heavy-tailed regimes.
+
+\begin{thebibliography}{9}
+\bibitem{mitzenmacher2001} M.~Mitzenmacher, ``The power of two choices in randomized load balancing,'' \emph{IEEE TPDS}, 12(10):1094--1104, 2001.
+\bibitem{choudhury2021} T.~Choudhury, G.~Joshi, W.~Wang, and S.~Shakkottai, ``Job dispatching policies for queueing systems with unknown service rates,'' \emph{ACM MobiHoc}, 2021.
+\bibitem{krishnasamy2021} S.~Krishnasamy, R.~Sen, R.~Johari, and S.~Shakkottai, ``Learning unknown service rates in queues,'' \emph{Operations Research}, 69(1):315--330, 2021.
+\bibitem{garivier2008} A.~Garivier and E.~Moulines, ``On upper-confidence bound policies for non-stationary bandit problems,'' \emph{arXiv:0805.3415}, 2008.
+\bibitem{wydrowski2024} B.~Wydrowski et al., ``Load is not what you should balance: Introducing Prequal,'' \emph{USENIX NSDI}, 2024.
+\bibitem{peakewma} Twitter Finagle / Linkerd Documentation, ``Aperture / Peak EWMA load balancer,'' 2023.
+\end{thebibliography}
+
+\end{document}

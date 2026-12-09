@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import unittest
 
@@ -13,9 +14,16 @@ from sim import (
     PeakEWMAP2C,
     RegimeShift,
     ServiceRateEstimator,
+    UniformP2C,
+    generate_trace,
     run_simulation,
 )
-from sim.experiments import PolicySpec, evaluate_policies
+from sim.experiments import (
+    PolicySpec,
+    evaluate_policies,
+    run_gamma_ablation,
+    summary_to_dict,
+)
 
 
 class TestBGP2C(unittest.TestCase):
@@ -158,6 +166,86 @@ class TestBGP2C(unittest.TestCase):
         self.assertGreaterEqual(oracle_sum.recovery_time.mean, 0.0)
         self.assertTrue(math.isfinite(bg_sum.recovery_time.mean))
         self.assertGreaterEqual(bg_sum.recovery_time.mean, 0.0)
+
+    def test_pareto_workload_and_d3_fanout(self) -> None:
+        rng_a = np.random.default_rng(1)
+        rng_w = np.random.default_rng(2)
+        trace = generate_trace(
+            n_jobs=50_000,
+            arrival_rate=1.0,
+            arrival_rng=rng_a,
+            work_rng=rng_w,
+            work_dist="pareto",
+            pareto_alpha=2.1,
+        )
+        mean_work = float(np.mean(trace.works))
+        self.assertGreaterEqual(mean_work, 0.92)
+        self.assertLessEqual(mean_work, 1.08)
+
+        rates = np.array([0.2] * 3 + [1.0] * 7)
+        lam = 0.80 * float(np.sum(rates))
+        res_u = run_simulation(
+            UniformP2C(d=2),
+            10,
+            15_000,
+            lam,
+            rates,
+            seed=9,
+            work_dist="pareto",
+            pareto_alpha=2.1,
+            warmup_jobs=3_000,
+        )
+        res_p = run_simulation(
+            PeakEWMAP2C(d=2),
+            10,
+            15_000,
+            lam,
+            rates,
+            seed=9,
+            work_dist="pareto",
+            pareto_alpha=2.1,
+            warmup_jobs=3_000,
+        )
+        res_bg2 = run_simulation(
+            BGP2C(d=2, discount=0.995),
+            10,
+            15_000,
+            lam,
+            rates,
+            seed=9,
+            work_dist="pareto",
+            pareto_alpha=2.1,
+            warmup_jobs=3_000,
+        )
+        res_bg3 = run_simulation(
+            BGP2C(d=3, discount=0.995),
+            10,
+            15_000,
+            lam,
+            rates,
+            seed=9,
+            work_dist="pareto",
+            pareto_alpha=2.1,
+            warmup_jobs=3_000,
+        )
+        self.assertLess(res_bg2.p99_sojourn, res_u.p99_sojourn)
+        self.assertLess(res_bg2.p99_sojourn, res_p.p99_sojourn)
+        self.assertLess(res_bg3.p99_sojourn, res_u.p99_sojourn)
+        self.assertLess(res_bg3.p99_sojourn, res_p.p99_sojourn)
+        self.assertLess(res_bg3.mean_sojourn, res_bg2.mean_sojourn)
+
+    def test_week4_ablation_json_serialization(self) -> None:
+        gamma_res = run_gamma_ablation(
+            n_seeds=2, n_jobs=2_000, warmup_jobs=400, workers=1
+        )
+        self.assertIn("high_load_rho092", gamma_res)
+        self.assertIn("nonstationary_recovery", gamma_res)
+        serialized = {
+            k: [summary_to_dict(s) for s in v] for k, v in gamma_res.items()
+        }
+        roundtrip = json.loads(json.dumps(serialized))
+        self.assertEqual(len(roundtrip["high_load_rho092"]), 11)
+        self.assertIsNotNone(roundtrip["nonstationary_recovery"][1]["recovery_time"])
 
 
 if __name__ == "__main__":

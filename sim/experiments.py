@@ -1,19 +1,21 @@
-"""Multi-seed CRN evaluation harness and Week 3 parameter sweeps for BG-P2C."""
+"""Multi-seed CRN evaluation harness and Week 3/4 sweeps for BG-P2C."""
 
 from __future__ import annotations
 
 import argparse
 import copy
+import json
 import math
 import os
 from collections.abc import Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
-from typing import Literal
+from pathlib import Path
+from typing import Any, Literal
 
 import numpy as np
 
-from sim.des import Policy, RegimeShift, run_simulation
+from sim.des import Policy, RegimeShift, generate_trace, run_simulation
 from sim.policies import (
     BGP2C,
     ChoudhuryWeightedRandom,
@@ -32,6 +34,9 @@ class CIStat:
 
     def fmt(self, decimals: int = 2) -> str:
         return f"{self.mean:.{decimals}f}±{self.ci95:.{decimals}f}"
+
+    def to_dict(self) -> dict[str, float]:
+        return {"mean": self.mean, "ci95": self.ci95}
 
 
 @dataclass(frozen=True)
@@ -53,6 +58,18 @@ class PolicySummary:
     p99_sojourn: CIStat
     queue_regret: CIStat
     recovery_time: CIStat | None = None
+
+
+def summary_to_dict(s: PolicySummary) -> dict[str, Any]:
+    """Serialize a PolicySummary into a JSON-compatible dictionary."""
+    return {
+        "name": s.name,
+        "mean_sojourn": s.mean_sojourn.to_dict(),
+        "p95_sojourn": s.p95_sojourn.to_dict(),
+        "p99_sojourn": s.p99_sojourn.to_dict(),
+        "queue_regret": s.queue_regret.to_dict(),
+        "recovery_time": s.recovery_time.to_dict() if s.recovery_time is not None else None,
+    }
 
 
 def summarize_ci(values: Sequence[float]) -> CIStat:
@@ -124,6 +141,16 @@ def _eval_single_seed(
         recovery_cfg,
     ) = args
 
+    ss_arrival, ss_work, _ = np.random.SeedSequence(seed).spawn(3)
+    trace = generate_trace(
+        n_jobs=n_jobs,
+        arrival_rate=arrival_rate,
+        arrival_rng=np.random.default_rng(ss_arrival),
+        work_rng=np.random.default_rng(ss_work),
+        work_dist=work_dist,
+        pareto_alpha=pareto_alpha,
+    )
+
     oracle_res = run_simulation(
         policy=OracleWeightedP2C(),
         n_servers=n_servers,
@@ -136,6 +163,7 @@ def _eval_single_seed(
         pareto_alpha=pareto_alpha,
         regime_shifts=regime_shifts,
         warmup_jobs=warmup_jobs,
+        trace=trace,
     )
     oracle_q = oracle_res.time_avg_total_queue
 
@@ -153,6 +181,7 @@ def _eval_single_seed(
             pareto_alpha=pareto_alpha,
             regime_shifts=regime_shifts,
             warmup_jobs=warmup_jobs,
+            trace=trace,
         )
         rec_time: float | None = None
         if recovery_cfg is not None:
@@ -360,17 +389,192 @@ def run_nonstationary_sweep(
     )
 
 
+def run_gamma_ablation(
+    n_seeds: int = 20,
+    n_jobs: int = 25_000,
+    warmup_jobs: int = 5_000,
+    workers: int | None = None,
+) -> dict[str, list[PolicySummary]]:
+    """Sweep exploration floor gamma in {0.0, 0.02, 0.05, 0.15, 0.30}."""
+    gammas = (0.0, 0.02, 0.05, 0.15, 0.30)
+    specs: list[PolicySpec] = [PolicySpec("OracleWeightedP2C", OracleWeightedP2C(), "A")]
+    for g in gammas:
+        specs.append(
+            PolicySpec(
+                f"BG-P2C (SW-UCB, g={g:.2f})",
+                BGP2C(window_size=500, use_ucb=True, gamma=g),
+                "A",
+            )
+        )
+        specs.append(
+            PolicySpec(
+                f"BG-P2C (SW-Point, g={g:.2f})",
+                BGP2C(window_size=500, use_ucb=False, gamma=g),
+                "A",
+            )
+        )
+
+    rates_static = np.array([0.2] * 3 + [1.0] * 7)
+    res_high = evaluate_policies(
+        specs=specs,
+        n_servers=10,
+        n_jobs=n_jobs,
+        arrival_rate=0.92 * float(np.sum(rates_static)),
+        initial_rates=rates_static,
+        n_seeds=n_seeds,
+        warmup_jobs=warmup_jobs,
+        workers=workers,
+    )
+
+    ns_jobs = max(30_000, n_jobs)
+    ns_warmup = min(2_000, warmup_jobs)
+    shifts = [
+        RegimeShift(time=1000.0, rates=np.array([0.2] * 3 + [1.0] * 7)),
+        RegimeShift(time=2500.0, rates=np.ones(10, dtype=np.float64)),
+    ]
+    res_ns = evaluate_policies(
+        specs=specs,
+        n_servers=10,
+        n_jobs=ns_jobs,
+        arrival_rate=6.0,
+        initial_rates=np.ones(10, dtype=np.float64),
+        n_seeds=n_seeds,
+        regime_shifts=shifts,
+        warmup_jobs=ns_warmup,
+        recovery_cfg=(2500.0, (0, 1, 2), 0.24, 300),
+        workers=workers,
+    )
+    return {
+        "high_load_rho092": res_high,
+        "nonstationary_recovery": res_ns,
+    }
+
+
+def run_fanout_and_scale_ablation(
+    n_seeds: int = 20,
+    n_jobs: int = 25_000,
+    warmup_jobs: int = 5_000,
+    workers: int | None = None,
+) -> dict[str, list[PolicySummary]]:
+    """Compare probe fan-out d in {2, 3} and fleet sizes N in {10, 20, 50}."""
+    rates_10 = np.array([0.2] * 3 + [1.0] * 7)
+    specs_fanout: list[PolicySpec] = []
+    for d in (2, 3):
+        specs_fanout.extend(
+            [
+                PolicySpec(f"OracleWeightedP2C (d={d})", OracleWeightedP2C(d=d), "A"),
+                PolicySpec(f"UniformP2C (d={d})", UniformP2C(d=d), "A"),
+                PolicySpec(f"PeakEWMAP2C (d={d})", PeakEWMAP2C(d=d), "A"),
+                PolicySpec(f"BG-P2C (D-UCB, d={d})", BGP2C(d=d, discount=0.995), "A"),
+                PolicySpec(
+                    f"BG-P2C (SW-UCB, d={d})", BGP2C(d=d, window_size=500), "A"
+                ),
+            ]
+        )
+
+    res_fanout = evaluate_policies(
+        specs=specs_fanout,
+        n_servers=10,
+        n_jobs=n_jobs,
+        arrival_rate=0.80 * float(np.sum(rates_10)),
+        initial_rates=rates_10,
+        n_seeds=n_seeds,
+        warmup_jobs=warmup_jobs,
+        workers=workers,
+    )
+
+    def _scale_specs(n_srv: int) -> list[PolicySpec]:
+        disc = 1.0 - 1.0 / (20 * n_srv)
+        win = 50 * n_srv
+        return [
+            PolicySpec("OracleWeightedP2C (d=2)", OracleWeightedP2C(d=2), "A"),
+            PolicySpec("UniformP2C (d=2)", UniformP2C(d=2), "A"),
+            PolicySpec("PeakEWMAP2C (d=2)", PeakEWMAP2C(d=2), "A"),
+            PolicySpec("ChoudhuryWeightedRandom", ChoudhuryWeightedRandom(), "A"),
+            PolicySpec("BG-P2C (D-UCB, d=2)", BGP2C(d=2, discount=disc), "A"),
+            PolicySpec("BG-P2C (SW-UCB, d=2)", BGP2C(d=2, window_size=win), "A"),
+            PolicySpec("BG-P2C (D-UCB, d=3)", BGP2C(d=3, discount=disc), "A"),
+        ]
+
+    rates_20 = np.array([0.2] * 6 + [1.0] * 14)
+    res_n20 = evaluate_policies(
+        specs=_scale_specs(20),
+        n_servers=20,
+        n_jobs=max(25_000, n_jobs),
+        arrival_rate=0.80 * float(np.sum(rates_20)),
+        initial_rates=rates_20,
+        n_seeds=n_seeds,
+        warmup_jobs=5_000,
+        workers=workers,
+    )
+
+    rates_50 = np.array([0.2] * 15 + [1.0] * 35)
+    res_n50 = evaluate_policies(
+        specs=_scale_specs(50),
+        n_servers=50,
+        n_jobs=max(35_000, n_jobs),
+        arrival_rate=0.80 * float(np.sum(rates_50)),
+        initial_rates=rates_50,
+        n_seeds=n_seeds,
+        warmup_jobs=7_000,
+        workers=workers,
+    )
+
+    return {
+        "fanout_N10": res_fanout,
+        "scale_N20": res_n20,
+        "scale_N50": res_n50,
+    }
+
+
+def run_pareto_and_observability_ablation(
+    n_seeds: int = 20,
+    n_jobs: int = 25_000,
+    warmup_jobs: int = 5_000,
+    workers: int | None = None,
+) -> dict[str, list[PolicySummary]]:
+    """Stress-test heavy-tailed Pareto jobs (alpha=2.1, 1.5) in Regime A vs Regime B."""
+    rates = np.array([0.2] * 3 + [1.0] * 7)
+    lam = 0.80 * float(np.sum(rates))
+    specs = [
+        PolicySpec("OracleWeightedP2C", OracleWeightedP2C(), "A"),
+        PolicySpec("UniformP2C", UniformP2C(), "A"),
+        PolicySpec("PeakEWMAP2C", PeakEWMAP2C(), "A"),
+        PolicySpec("Choudhury (RegA)", ChoudhuryWeightedRandom(), "A"),
+        PolicySpec("Choudhury (RegB)", ChoudhuryWeightedRandom(), "B"),
+        PolicySpec("BG-P2C (RegA D-UCB)", BGP2C(discount=0.995), "A"),
+        PolicySpec("BG-P2C (RegB D-UCB)", BGP2C(discount=0.995), "B"),
+        PolicySpec("BG-P2C (RegA SW-UCB)", BGP2C(window_size=500), "A"),
+        PolicySpec("BG-P2C (RegB SW-UCB)", BGP2C(window_size=500), "B"),
+    ]
+    results: dict[str, list[PolicySummary]] = {}
+    for alpha in (2.1, 1.5):
+        results[f"pareto_alpha_{alpha:.1f}"] = evaluate_policies(
+            specs=specs,
+            n_servers=10,
+            n_jobs=n_jobs,
+            arrival_rate=lam,
+            initial_rates=rates,
+            n_seeds=n_seeds,
+            work_dist="pareto",
+            pareto_alpha=alpha,
+            warmup_jobs=warmup_jobs,
+            workers=workers,
+        )
+    return results
+
+
 def format_summary_table(title: str, summaries: Sequence[PolicySummary]) -> str:
     """Format PolicySummary rows into a concise aligned ASCII table."""
     has_rec = any(s.recovery_time is not None for s in summaries)
     header = (
-        f"{'Policy':24s} {'Mean':>14s} {'p95':>14s} {'p99':>14s} {'Q-Regret':>14s}"
+        f"{'Policy':29s} {'Mean':>14s} {'p95':>14s} {'p99':>14s} {'Q-Regret':>14s}"
         + (f" {'RecTime':>14s}" if has_rec else "")
     )
     lines = [f"\n=== {title} ===", header, "-" * len(header)]
     for s in summaries:
         row = (
-            f"{s.name:24s} "
+            f"{s.name:29s} "
             f"{s.mean_sojourn.fmt():>14s} "
             f"{s.p95_sojourn.fmt():>14s} "
             f"{s.p99_sojourn.fmt():>14s} "
@@ -384,32 +588,87 @@ def format_summary_table(title: str, summaries: Sequence[PolicySummary]) -> str:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run Week 3 BG-P2C multi-seed sweeps.")
+    parser = argparse.ArgumentParser(description="Run Week 3/4 BG-P2C multi-seed sweeps.")
     parser.add_argument("--seeds", type=int, default=20, help="Number of CRN seeds per sweep")
     parser.add_argument("--n-jobs", type=int, default=25_000, help="Jobs per static run")
     parser.add_argument("--warmup", type=int, default=5_000, help="Warmup jobs per static run")
     parser.add_argument("--workers", type=int, default=None, help="ProcessPool workers")
+    parser.add_argument(
+        "--suite",
+        choices=("week3", "week4", "all"),
+        default="all",
+        help="Which sweep suite to run",
+    )
+    parser.add_argument("--out-json", type=str, default=None, help="Optional JSON output path")
     args = parser.parse_args()
 
-    skew_res = run_skew_sweep(
-        n_seeds=args.seeds, n_jobs=args.n_jobs, warmup_jobs=args.warmup, workers=args.workers
-    )
-    for label, summaries in skew_res.items():
-        print(format_summary_table(f"Static Skew Sweep: {label} ({args.seeds} seeds)", summaries))
+    payload: dict[str, Any] = {
+        "n_seeds": args.seeds,
+        "n_jobs": args.n_jobs,
+        "warmup_jobs": args.warmup,
+    }
 
-    load_res = run_load_sweep(
-        n_seeds=args.seeds, n_jobs=args.n_jobs, warmup_jobs=args.warmup, workers=args.workers
-    )
-    for rho, summaries in load_res.items():
-        print(format_summary_table(f"Load Sweep: rho={rho:.2f} ({args.seeds} seeds)", summaries))
+    if args.suite in ("week3", "all"):
+        skew_res = run_skew_sweep(
+            n_seeds=args.seeds, n_jobs=args.n_jobs, warmup_jobs=args.warmup, workers=args.workers
+        )
+        payload["skew_sweep"] = {
+            k: [summary_to_dict(s) for s in v] for k, v in skew_res.items()
+        }
+        for label, summaries in skew_res.items():
+            print(format_summary_table(f"Static Skew Sweep: {label} ({args.seeds} seeds)", summaries))
 
-    ns_res = run_nonstationary_sweep(
-        n_seeds=args.seeds,
-        n_jobs=max(30_000, args.n_jobs),
-        warmup_jobs=min(2_000, args.warmup),
-        workers=args.workers,
-    )
-    print(format_summary_table(f"Non-Stationary Degradation & Recovery ({args.seeds} seeds)", ns_res))
+        load_res = run_load_sweep(
+            n_seeds=args.seeds, n_jobs=args.n_jobs, warmup_jobs=args.warmup, workers=args.workers
+        )
+        payload["load_sweep"] = {
+            f"{rho:.2f}": [summary_to_dict(s) for s in v] for rho, v in load_res.items()
+        }
+        for rho, summaries in load_res.items():
+            print(format_summary_table(f"Load Sweep: rho={rho:.2f} ({args.seeds} seeds)", summaries))
+
+        ns_res = run_nonstationary_sweep(
+            n_seeds=args.seeds,
+            n_jobs=max(30_000, args.n_jobs),
+            warmup_jobs=min(2_000, args.warmup),
+            workers=args.workers,
+        )
+        payload["nonstationary_sweep"] = [summary_to_dict(s) for s in ns_res]
+        print(format_summary_table(f"Non-Stationary Degradation & Recovery ({args.seeds} seeds)", ns_res))
+
+    if args.suite in ("week4", "all"):
+        gamma_res = run_gamma_ablation(
+            n_seeds=args.seeds, n_jobs=args.n_jobs, warmup_jobs=args.warmup, workers=args.workers
+        )
+        payload["gamma_ablation"] = {
+            k: [summary_to_dict(s) for s in v] for k, v in gamma_res.items()
+        }
+        for label, summaries in gamma_res.items():
+            print(format_summary_table(f"Gamma Ablation: {label} ({args.seeds} seeds)", summaries))
+
+        scale_res = run_fanout_and_scale_ablation(
+            n_seeds=args.seeds, n_jobs=args.n_jobs, warmup_jobs=args.warmup, workers=args.workers
+        )
+        payload["fanout_scale_ablation"] = {
+            k: [summary_to_dict(s) for s in v] for k, v in scale_res.items()
+        }
+        for label, summaries in scale_res.items():
+            print(format_summary_table(f"Fanout & Scale Ablation: {label} ({args.seeds} seeds)", summaries))
+
+        pareto_res = run_pareto_and_observability_ablation(
+            n_seeds=args.seeds, n_jobs=args.n_jobs, warmup_jobs=args.warmup, workers=args.workers
+        )
+        payload["pareto_ablation"] = {
+            k: [summary_to_dict(s) for s in v] for k, v in pareto_res.items()
+        }
+        for label, summaries in pareto_res.items():
+            print(format_summary_table(f"Pareto & Observability: {label} ({args.seeds} seeds)", summaries))
+
+    if args.out_json:
+        out_path = Path(args.out_json)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        print(f"\nSaved JSON results to {out_path}")
 
 
 if __name__ == "__main__":
