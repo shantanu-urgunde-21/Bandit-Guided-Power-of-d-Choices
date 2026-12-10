@@ -104,10 +104,10 @@ Consider a two-class stationary $M/M/1$ fleet with fast fraction $\alpha_F$ (rat
 \end{equation}
 Let $s_i^{(F)}(t)$ and $s_j^{(S)}(t)$ denote the fraction of fast and slow servers with queue length $\ge i$ and $\ge j$ ($s_0^{(F)} = s_0^{(S)} = 1$). Under Stage~2 dispatch $\arg\min \frac{Q_k+1}{\mu_k}$ with fast-favoring tie-breaking probability $\eta \in [0, 1]$ whenever $Q_F + 1 = r(Q_S + 1)$ (our DES uses symmetric $\eta = 0.5$), the fluid-limit ODEs are:
 \begin{align}
-    \alpha_F \frac{ds_i^{(F)}}{dt} &= \bar{\lambda}\!\left[q_F^2\big((s_{i-1}^{(F)})^2 - (s_i^{(F)})^2\big) + 2q_F q_S (s_{i-1}^{(F)} - s_i^{(F)}) P_F(i)\right] \nonumber \\
-    &\quad - \alpha_F \mu_F (s_i^{(F)} - s_{i+1}^{(F)}), \\
-    \alpha_S \frac{ds_j^{(S)}}{dt} &= \bar{\lambda}\!\left[q_S^2\big((s_{j-1}^{(S)})^2 - (s_j^{(S)})^2\big) + 2q_S q_F (s_{j-1}^{(S)} - s_j^{(S)}) P_S(j)\right] \nonumber \\
-    &\quad - \alpha_S \mu_S (s_j^{(S)} - s_{j+1}^{(S)}),
+    \alpha_F \frac{ds_i^{(F)}}{dt} &= \bar{\lambda}\,q_F^2\big((s_{i-1}^{(F)})^2 - (s_i^{(F)})^2\big) - \alpha_F \mu_F (s_i^{(F)} - s_{i+1}^{(F)}) \nonumber \\
+    &\quad + 2\bar{\lambda}\,q_F q_S (s_{i-1}^{(F)} - s_i^{(F)}) P_F(i), \\
+    \alpha_S \frac{ds_j^{(S)}}{dt} &= \bar{\lambda}\,q_S^2\big((s_{j-1}^{(S)})^2 - (s_j^{(S)})^2\big) - \alpha_S \mu_S (s_j^{(S)} - s_{j+1}^{(S)}) \nonumber \\
+    &\quad + 2\bar{\lambda}\,q_S q_F (s_{j-1}^{(S)} - s_j^{(S)}) P_S(j),
 \end{align}
 where $P_F(i) = s_{\lfloor i/r \rfloor}^{(S)}$ if $r \nmid i$ (and $s_{i/r}^{(S)} + \eta(s_{i/r - 1}^{(S)} - s_{i/r}^{(S)})$ if $r \mid i$), and $P_S(j) = s_{\lfloor rj \rfloor}^{(F)}$ if $rj \notin \mathbb{Z}$ (and $s_{rj}^{(F)} + (1-\eta)(s_{rj-1}^{(F)} - s_{rj}^{(F)})$ if $rj \in \mathbb{Z}$).
 
@@ -117,7 +117,10 @@ where $P_F(i) = s_{\lfloor i/r \rfloor}^{(S)}$ if $r \nmid i$ (and $s_{i/r}^{(S)
 \end{equation}
 \emph{Then for every $i \ge 1$:}
 \begin{equation}
-    s_i^{(F)} \le \rho_1(\gamma)\, s_{\lceil i/r \rceil - 1}^{(S)}\, s_{i-1}^{(F)} + \rho_2(\gamma)\,(s_{i-1}^{(F)})^2 \le \rho_1(\gamma)\, s_{i-1}^{(F)} + \rho_2(\gamma)\,(s_{i-1}^{(F)})^2.
+\begin{split}
+    s_i^{(F)} &\le \rho_1(\gamma)\, s_{\lceil i/r \rceil - 1}^{(S)}\, s_{i-1}^{(F)} + \rho_2(\gamma)\,(s_{i-1}^{(F)})^2 \\
+    &\le \rho_1(\gamma)\, s_{i-1}^{(F)} + \rho_2(\gamma)\,(s_{i-1}^{(F)})^2.
+\end{split}
 \end{equation}
 \emph{Furthermore, by level-crossing balance at equilibrium, the probability that an arriving job joins a class-$c$ server with $Q_c = k$ is $\pi_c(k) = \frac{\alpha_c \mu_c (s_{k+1}^{(c)} - s_{k+2}^{(c)})}{\bar{\lambda}}$, yielding the exact $N \to \infty$ sojourn survival function $\mathbb{P}(W > w) = \sum_{c \in \{F, S\}} \sum_{k=0}^\infty \pi_c(k)\, e^{-\mu_c w} \sum_{m=0}^k \frac{(\mu_c w)^m}{m!}$.}
 
@@ -154,6 +157,7 @@ Implemented in Python~3.12 + NumPy using a virtual-time min-heap DES (\texttt{he
 \caption{Static Skew ($N=10, \rho=0.80$) and Load Sweep ($5\times$ Skew), 20 seeds.}
 \label{tab:skew_load}
 \footnotesize
+\resizebox{\textwidth}{!}{%
 \begin{tabular}{lccccc}
 \hline
 Policy & $5\times$ Skew p99 & $10\times$ Skew p99 & $\rho=0.60$ p99 & $\rho=0.92$ p99 & $\rho=0.92$ Q-Regret \\
@@ -167,7 +171,8 @@ BG-P2C (SW-UCB) & $12.16\pm0.38$ & $19.30\pm1.68$ & $9.31\pm0.50$ & $16.95\pm0.7
 BG-P2C (RegB D-UCB) & $10.74\pm0.26$ & $9.83\pm0.27$ & $7.53\pm0.13$ & $17.94\pm0.96$ & $7.20\pm1.58$ \\
 BG-P2C (RegB SW-UCB) & $12.75\pm0.46$ & $20.92\pm2.23$ & $9.32\pm0.36$ & $17.09\pm0.71$ & $2.61\pm0.42$ \\
 \hline
-\end{tabular}
+\end{tabular}%
+}
 \end{table*}
 
 \begin{figure}[t]
@@ -186,6 +191,7 @@ Table~\ref{tab:skew_load} and Fig.~\ref{fig:skew_load} align with Proposition~1.
 \caption{Non-Stationary Shifts ($t=1000$ degrade, $t=2500$ restore), $N=10, \lambda=6.0$, 20 seeds.}
 \label{tab:ns}
 \footnotesize
+\resizebox{\columnwidth}{!}{%
 \begin{tabular}{lccc}
 \hline
 Policy & p99 & Q-Regret & RecTime \\
@@ -200,7 +206,8 @@ BG-P2C (D-UCB) & $8.39\pm0.14$ & $1.10\pm0.08$ & $197.0\pm68.3$ \\
 BG-P2C (SW-UCB) & $8.58\pm0.16$ & $0.64\pm0.08$ & $62.3\pm8.2$ \\
 BG-P2C (RegB SW) & $8.59\pm0.15$ & $0.72\pm0.16$ & $58.3\pm7.3$ \\
 \hline
-\end{tabular}
+\end{tabular}%
+}
 \end{table}
 
 \begin{figure}[t]
@@ -228,6 +235,7 @@ Fig.~\ref{fig:gamma} traces the full $\gamma \in [0, 1]$ trade-off. On $10\times
 \caption{Fleet Scale $N \in \{10, 20, 50\}$ and Fan-Out $d \in \{2, 3\}$ ($5\times$ skew, $\rho=0.80$), p99.}
 \label{tab:scale}
 \footnotesize
+\resizebox{\columnwidth}{!}{%
 \begin{tabular}{lcccc}
 \hline
 $N$ & Oracle ($d=2$) & BG D-UCB ($d=2$) & Oracle ($d=3$) & BG D-UCB ($d=3$) \\
@@ -236,7 +244,8 @@ $N$ & Oracle ($d=2$) & BG D-UCB ($d=2$) & Oracle ($d=3$) & BG D-UCB ($d=3$) \\
 20 & $9.11\pm0.12$ & $10.15\pm0.17$ & $7.68\pm0.12$ & $8.07\pm0.10$ \\
 50 & $8.94\pm0.10$ & $10.03\pm0.12$ & $7.40\pm0.07$ & $7.95\pm0.23$ \\
 \hline
-\end{tabular}
+\end{tabular}%
+}
 \end{table}
 
 Table~\ref{tab:scale} and Fig.~\ref{fig:pareto_scale}(b) show that with $N$-scaled memory ($\beta = 1 - \frac{1}{20N}$), \texttt{BG-P2C (D-UCB)} remains within $1.07\times$--$1.12\times$ of its \textbf{probe-matched} Oracle across both $d=2$ and $d=3$ up to $N=50$ (vs.\ $36.68\pm1.64$ Peak EWMA and $50.53\pm1.72$ Uniform P2C at $N=50, d=2$). Viewed as a resource trade-off, one extra probe ($d=3$) offsets unknown $\mu_k$ relative to \texttt{Oracle (d=2)} ($7.95$ vs.\ $8.94$ at $N=50$).
@@ -255,6 +264,7 @@ Table~\ref{tab:scale} and Fig.~\ref{fig:pareto_scale}(b) show that with $N$-scal
 \caption{Heavy-Tailed Pareto Workloads ($\alpha=2.1$ finite variance; $\alpha=1.5$ infinite variance), 20 seeds.}
 \label{tab:pareto}
 \footnotesize
+\resizebox{\textwidth}{!}{%
 \begin{tabular}{lccccc}
 \hline
 Policy & $\alpha=2.1$ Mean & $\alpha=2.1$ p99 Med[IQR] & $\alpha=1.5$ Mean Med[IQR] & $\alpha=1.5$ p99 Mean$\pm$CI & $\alpha=1.5$ p99 Med[IQR] \\
@@ -269,7 +279,8 @@ BG-P2C (RegB D-UCB) & $3.12\pm0.42$ & $14.58[2.87]$ & $6.99[4.31]$ & $109.17\pm4
 BG-P2C (RegA SW-UCB) & $2.61\pm0.10$ & $13.47[2.10]$ & $5.53[3.29]$ & $101.91\pm44.41$ & $55.70[65.13]$ \\
 BG-P2C (RegB SW-UCB) & $2.77\pm0.12$ & $13.88[2.91]$ & $6.55[3.06]$ & $93.69\pm33.46$ & $67.80[36.05]$ \\
 \hline
-\end{tabular}
+\end{tabular}%
+}
 \end{table*}
 
 Table~\ref{tab:pareto} and Fig.~\ref{fig:pareto_scale}(a) report both $\alpha=2.1$ and $\alpha=1.5$. At $\alpha=2.1$, BG-P2C stays close to Oracle in Regime~A ($12.97[1.99]$ vs.\ $11.73[1.43]$ median p99) and Regime~B ($13.88[2.91]$ \texttt{SW-UCB}). At infinite-variance $\alpha=1.5$, asymmetric Peak EWMA exhibits severe tail-feedback amplification ($388.03[857.87]$ median p99; $1752.79$ mean p99), whereas invert-once BG-P2C maintains median p99 at $53.83[47.40]$ (Regime~A \texttt{D-UCB}) and $59.85[77.01]$ (Regime~B \texttt{D-UCB}), with Regime~B incurring $\approx 11$--$22\%$ overhead above Regime~A from inspection-paradox inflation.
@@ -281,6 +292,7 @@ Table~\ref{tab:pareto} and Fig.~\ref{fig:pareto_scale}(a) report both $\alpha=2.
 \caption{Kurtz Mean-Field Fluid Limit ($5\times$ skew, $\alpha_S=0.3, \rho=0.80$) vs.\ DES $N \in \{10, 20, 50\}$.}
 \label{tab:fluid}
 \footnotesize
+\resizebox{\columnwidth}{!}{%
 \begin{tabular}{lcccc}
 \hline
 Policy / Limit & Mean & p95 & p99 & $\rho_{\text{coll}}$ \\
@@ -294,7 +306,8 @@ DES Oracle ($10/20/50$) & \multicolumn{4}{c}{$9.60 \to 9.11 \to 8.94$ (p99)} \\
 DES BG-P2C ($10/20/50$) & \multicolumn{4}{c}{$10.58 \to 10.15 \to 10.03$ (p99)} \\
 DES Uniform ($10/20/50$) & \multicolumn{4}{c}{$44.17 \to 48.40 \to 50.53$ (p99)} \\
 \hline
-\end{tabular}
+\end{tabular}%
+}
 \end{table}
 
 \begin{figure}[t]
