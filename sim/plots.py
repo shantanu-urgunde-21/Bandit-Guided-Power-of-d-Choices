@@ -1,4 +1,4 @@
-"""Generate publication figures for BG-P2C from 20-seed sweep JSON results."""
+"""Generate figures for BG-P2C study from 20-seed sweep JSON results."""
 
 from __future__ import annotations
 
@@ -249,7 +249,7 @@ def _plot_fig4_pareto_and_scale(data: dict[str, Any], out_path: Path) -> None:
 
 
 def generate_all_plots(json_path: Path, out_dir: Path) -> list[Path]:
-    """Read sweeps JSON and write all 4 publication figures to out_dir."""
+    """Read sweeps JSON and write all 4 DES study figures to out_dir."""
     data = json.loads(json_path.read_text(encoding="utf-8"))
     out_dir.mkdir(parents=True, exist_ok=True)
     outputs = [
@@ -266,9 +266,9 @@ def generate_all_plots(json_path: Path, out_dir: Path) -> list[Path]:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Generate BG-P2C paper figures from JSON.")
+    parser = argparse.ArgumentParser(description="Generate BG-P2C study figures from JSON.")
     parser.add_argument("--json", type=str, default="results/sweeps_20seeds.json")
-    parser.add_argument("--out-dir", type=str, default="paper/figures")
+    parser.add_argument("--out-dir", type=str, default="notes/figures")
     args = parser.parse_args()
     paths = generate_all_plots(Path(args.json), Path(args.out_dir))
     for p in paths:
