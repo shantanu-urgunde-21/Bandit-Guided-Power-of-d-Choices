@@ -25,6 +25,7 @@ def _plot_fig1_skew_and_load(data: dict[str, Any], out_path: Path) -> None:
     policies_load = [
         ("OracleWeightedP2C", "Oracle Weighted P2C", "#1f77b4", "o", "-"),
         ("BG-P2C (D-UCB)", "BG-P2C (D-UCB)", "#2ca02c", "s", "-"),
+        ("BG-P2C (RegB D-UCB)", "BG-P2C (RegB D-UCB)", "#98df8a", "P", ":"),
         ("BG-P2C (SW-UCB)", "BG-P2C (SW-UCB)", "#17becf", "^", "--"),
         ("PeakEWMAP2C", "P2C + Peak EWMA", "#ff7f0e", "D", "-."),
         ("UniformP2C", "Uniform P2C", "#d62728", "v", ":"),
@@ -131,44 +132,54 @@ def _plot_fig2_nonstationary(data: dict[str, Any], out_path: Path) -> None:
 
 
 def _plot_fig3_gamma_ablation(data: dict[str, Any], out_path: Path) -> None:
-    gammas = [0.00, 0.02, 0.05, 0.15, 0.30]
-    high = _by_name(data["gamma_ablation"]["high_load_rho092"])
+    gammas = [0.00, 0.02, 0.05, 0.15, 0.30, 0.60, 0.85, 1.00]
+    ticks = [0.00, 0.15, 0.30, 0.60, 0.85, 1.00]
+    skew10 = _by_name(data["gamma_ablation"]["skew_10x_rho080"])
     ns = _by_name(data["gamma_ablation"]["nonstationary_recovery"])
 
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.0, 4.2))
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.5, 4.3))
 
-    for variant, label, color, marker in (
-        ("SW-UCB", "BG-P2C (SW-UCB)", "#17becf", "o"),
-        ("SW-Point", "BG-P2C (SW-Point)", "#ff7f0e", "s"),
+    for variant, label, color, marker, ls in (
+        ("D-UCB", "BG-P2C (D-UCB)", "#2ca02c", "s", "-"),
+        ("SW-UCB", "BG-P2C (SW-UCB)", "#17becf", "o", "--"),
     ):
-        reg_m = [high[f"BG-P2C ({variant}, g={g:.2f})"]["queue_regret"]["mean"] for g in gammas]
-        reg_c = [high[f"BG-P2C ({variant}, g={g:.2f})"]["queue_regret"]["ci95"] for g in gammas]
+        p99_m = [skew10[f"BG-P2C ({variant}, g={g:.2f})"]["p99_sojourn"]["mean"] for g in gammas]
+        p99_c = [skew10[f"BG-P2C ({variant}, g={g:.2f})"]["p99_sojourn"]["ci95"] for g in gammas]
         ax1.errorbar(
-            gammas, reg_m, yerr=reg_c, label=label, color=color, marker=marker, linewidth=1.8, capsize=3
+            gammas, p99_m, yerr=p99_c, label=label, color=color, marker=marker, linestyle=ls, linewidth=1.8, capsize=3
         )
 
+    oracle_p99 = skew10["OracleWeightedP2C"]["p99_sojourn"]["mean"]
+    ax1.axhline(oracle_p99, color="#1f77b4", linestyle="--", linewidth=1.4, label="Oracle p99")
+    ax1.axvline(0.883, color="#d62728", linestyle=":", linewidth=1.6, label="Prop. 1 Cliff ($\\gamma^*\\approx 0.88$)")
+    ax1.set_yscale("log")
+    ax1.set_title("(a) 10x Skew Tail Latency vs. $\\gamma$ ($\\rho=0.80$)")
+    ax1.set_xlabel("Exploration Floor ($\\gamma$)")
+    ax1.set_ylabel("p99 Sojourn Time (log)")
+    ax1.set_xticks(ticks)
+    ax1.grid(True, alpha=0.3)
+    ax1.legend(fontsize=7.8, loc="upper left")
+
+    for variant, label, color, marker, ls in (
+        ("D-Point", "BG-P2C (D-Point)", "#ff7f0e", "D", "-."),
+        ("D-UCB", "BG-P2C (D-UCB)", "#2ca02c", "s", "-"),
+        ("SW-UCB", "BG-P2C (SW-UCB)", "#17becf", "o", "--"),
+    ):
         rec_m = [ns[f"BG-P2C ({variant}, g={g:.2f})"]["recovery_time"]["mean"] for g in gammas]
         rec_c = [ns[f"BG-P2C ({variant}, g={g:.2f})"]["recovery_time"]["ci95"] for g in gammas]
         ax2.errorbar(
-            gammas, rec_m, yerr=rec_c, label=label, color=color, marker=marker, linewidth=1.8, capsize=3
+            gammas, rec_m, yerr=rec_c, label=label, color=color, marker=marker, linestyle=ls, linewidth=1.8, capsize=3
         )
 
     oracle_rec = ns["OracleWeightedP2C"]["recovery_time"]["mean"]
     ax2.axhline(oracle_rec, color="#1f77b4", linestyle="--", linewidth=1.4, label="Oracle Recovery")
-
-    ax1.set_title("(a) High-Load Queue Regret ($\\rho=0.92$, 5x Skew)")
-    ax1.set_xlabel("Exploration Floor ($\\gamma$)")
-    ax1.set_ylabel("Queue-Length Regret vs. Oracle")
-    ax1.set_xticks(gammas)
-    ax1.grid(True, alpha=0.3)
-    ax1.legend(fontsize=8)
-
+    ax2.set_yscale("log")
     ax2.set_title("(b) Non-Stationary Recovery Time vs. $\\gamma$")
     ax2.set_xlabel("Exploration Floor ($\\gamma$)")
-    ax2.set_ylabel("Post-Shift Recovery Time")
-    ax2.set_xticks(gammas)
+    ax2.set_ylabel("Post-Shift Recovery Time (log)")
+    ax2.set_xticks(ticks)
     ax2.grid(True, alpha=0.3)
-    ax2.legend(fontsize=8)
+    ax2.legend(fontsize=7.8, loc="upper right")
 
     fig.tight_layout()
     fig.savefig(out_path, dpi=200)
@@ -188,18 +199,18 @@ def _plot_fig4_pareto_and_scale(data: dict[str, Any], out_path: Path) -> None:
     ]
     x = np.arange(len(policies_p))
     w = 0.36
-    p21_m = [_by_name(pareto["pareto_alpha_2.1"])[k]["p99_sojourn"]["mean"] for k, _ in policies_p]
-    p21_c = [_by_name(pareto["pareto_alpha_2.1"])[k]["p99_sojourn"]["ci95"] for k, _ in policies_p]
-    p15_m = [_by_name(pareto["pareto_alpha_1.5"])[k]["p99_sojourn"]["mean"] for k, _ in policies_p]
-    p15_c = [_by_name(pareto["pareto_alpha_1.5"])[k]["p99_sojourn"]["ci95"] for k, _ in policies_p]
+    p21_m = [_by_name(pareto["pareto_alpha_2.1"])[k]["p99_sojourn"]["median"] for k, _ in policies_p]
+    p21_iqr = [_by_name(pareto["pareto_alpha_2.1"])[k]["p99_sojourn"]["iqr"] / 2.0 for k, _ in policies_p]
+    p15_m = [_by_name(pareto["pareto_alpha_1.5"])[k]["p99_sojourn"]["median"] for k, _ in policies_p]
+    p15_iqr = [_by_name(pareto["pareto_alpha_1.5"])[k]["p99_sojourn"]["iqr"] / 2.0 for k, _ in policies_p]
 
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.5, 4.4))
 
-    ax1.bar(x - w / 2, p21_m, w, yerr=p21_c, label="Pareto $\\alpha=2.1$", color="#4c72b0", capsize=2.5)
-    ax1.bar(x + w / 2, p15_m, w, yerr=p15_c, label="Pareto $\\alpha=1.5$", color="#c44e52", capsize=2.5)
+    ax1.bar(x - w / 2, p21_m, w, yerr=p21_iqr, label="Pareto $\\alpha=2.1$", color="#4c72b0", capsize=2.5)
+    ax1.bar(x + w / 2, p15_m, w, yerr=p15_iqr, label="Pareto $\\alpha=1.5$", color="#c44e52", capsize=2.5)
     ax1.set_yscale("log")
-    ax1.set_title("(a) Heavy-Tailed Pareto & Regime A vs. B")
-    ax1.set_ylabel("p99 Sojourn Time (log)")
+    ax1.set_title("(a) Pareto Heavy Tails: Median p99 ($\\pm$IQR/2)")
+    ax1.set_ylabel("Median p99 Sojourn Time (log)")
     ax1.set_xticks(x)
     ax1.set_xticklabels([lbl for _, lbl in policies_p], fontsize=7.5)
     ax1.grid(True, axis="y", alpha=0.3)
@@ -212,8 +223,9 @@ def _plot_fig4_pareto_and_scale(data: dict[str, Any], out_path: Path) -> None:
     scale_rows = [n10, n20, n50]
 
     scale_lines = [
-        ("OracleWeightedP2C (d=2)", "Oracle (d=2)", "#1f77b4", "o", "-"),
-        ("BG-P2C (D-UCB, d=3)", "BG-P2C (D-UCB, d=3)", "#17becf", "^", "--"),
+        ("OracleWeightedP2C (d=3)", "Oracle (d=3)", "#1f77b4", "^", "--"),
+        ("BG-P2C (D-UCB, d=3)", "BG-P2C (D-UCB, d=3)", "#17becf", "^", "-"),
+        ("OracleWeightedP2C (d=2)", "Oracle (d=2)", "#1f77b4", "o", ":"),
         ("BG-P2C (D-UCB, d=2)", "BG-P2C (D-UCB, d=2)", "#2ca02c", "s", "-"),
         ("PeakEWMAP2C (d=2)", "Peak EWMA (d=2)", "#ff7f0e", "D", "-."),
         ("UniformP2C (d=2)", "Uniform P2C (d=2)", "#d62728", "v", ":"),
@@ -229,7 +241,7 @@ def _plot_fig4_pareto_and_scale(data: dict[str, Any], out_path: Path) -> None:
     ax2.set_ylabel("p99 Sojourn Time")
     ax2.set_xticks(scales)
     ax2.grid(True, alpha=0.3)
-    ax2.legend(fontsize=7.5, loc="center right")
+    ax2.legend(fontsize=7.3, loc="center right")
 
     fig.tight_layout()
     fig.savefig(out_path, dpi=200)

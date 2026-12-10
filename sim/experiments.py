@@ -21,22 +21,33 @@ from sim.policies import (
     ChoudhuryWeightedRandom,
     OracleWeightedP2C,
     PeakEWMAP2C,
+    PureBandit,
     UniformP2C,
 )
 
 
 @dataclass(frozen=True)
 class CIStat:
-    """Sample mean and 95% normal-approximation confidence interval half-width."""
+    """Sample mean, 95% CI half-width, median, and IQR across seeds."""
 
     mean: float
     ci95: float
+    median: float = 0.0
+    iqr: float = 0.0
 
     def fmt(self, decimals: int = 2) -> str:
         return f"{self.mean:.{decimals}f}±{self.ci95:.{decimals}f}"
 
+    def fmt_med(self, decimals: int = 2) -> str:
+        return f"{self.median:.{decimals}f}[{self.iqr:.{decimals}f}]"
+
     def to_dict(self) -> dict[str, float]:
-        return {"mean": self.mean, "ci95": self.ci95}
+        return {
+            "mean": self.mean,
+            "ci95": self.ci95,
+            "median": self.median,
+            "iqr": self.iqr,
+        }
 
 
 @dataclass(frozen=True)
@@ -73,16 +84,17 @@ def summary_to_dict(s: PolicySummary) -> dict[str, Any]:
 
 
 def summarize_ci(values: Sequence[float]) -> CIStat:
-    """Compute sample mean and 95% CI half-width (1.96 * s / sqrt(n))."""
+    """Compute sample mean, 95% CI half-width, median, and IQR."""
     n = len(values)
     if n == 0:
-        return CIStat(0.0, 0.0)
+        return CIStat(0.0, 0.0, 0.0, 0.0)
     arr = np.asarray(values, dtype=np.float64)
     mean = float(np.mean(arr))
     if n < 2:
-        return CIStat(mean, 0.0)
+        return CIStat(mean, 0.0, mean, 0.0)
     ci95 = 1.96 * float(np.std(arr, ddof=1)) / math.sqrt(n)
-    return CIStat(mean, ci95)
+    q25, med, q75 = np.percentile(arr, [25.0, 50.0, 75.0])
+    return CIStat(mean, ci95, float(med), float(q75 - q25))
 
 
 def compute_recovery_time(
@@ -295,13 +307,13 @@ def run_skew_sweep(
     workers: int | None = None,
 ) -> dict[str, list[PolicySummary]]:
     """Run Week 3 static skew sweep (5x and 10x slow servers at rho=0.80)."""
-    specs = _static_specs()
+    base_specs = _static_specs()
     configs = {
-        "5x_skew": np.array([0.2] * 3 + [1.0] * 7),
-        "10x_skew": np.array([0.1] * 3 + [1.0] * 7),
+        "5x_skew": (np.array([0.2] * 3 + [1.0] * 7), base_specs + [PolicySpec("PureBandit", PureBandit(), "A")]),
+        "10x_skew": (np.array([0.1] * 3 + [1.0] * 7), base_specs),
     }
     results: dict[str, list[PolicySummary]] = {}
-    for label, rates in configs.items():
+    for label, (rates, specs) in configs.items():
         lam = 0.80 * float(np.sum(rates))
         results[label] = evaluate_policies(
             specs=specs,
@@ -331,6 +343,8 @@ def run_load_sweep(
         PolicySpec("ChoudhuryWeightedRandom", ChoudhuryWeightedRandom(), "A"),
         PolicySpec("BG-P2C (D-UCB)", BGP2C(use_ucb=True), "A"),
         PolicySpec("BG-P2C (SW-UCB)", BGP2C(window_size=500, use_ucb=True), "A"),
+        PolicySpec("BG-P2C (RegB D-UCB)", BGP2C(use_ucb=True), "B"),
+        PolicySpec("BG-P2C (RegB SW-UCB)", BGP2C(window_size=500, use_ucb=True), "B"),
     ]
     results: dict[float, list[PolicySummary]] = {}
     for rho in (0.60, 0.80, 0.92):
@@ -395,10 +409,24 @@ def run_gamma_ablation(
     warmup_jobs: int = 5_000,
     workers: int | None = None,
 ) -> dict[str, list[PolicySummary]]:
-    """Sweep exploration floor gamma in {0.0, 0.02, 0.05, 0.15, 0.30}."""
-    gammas = (0.0, 0.02, 0.05, 0.15, 0.30)
+    """Sweep exploration floor gamma in [0, 1] on 10x skew and non-stationary recovery."""
+    gammas = (0.00, 0.02, 0.05, 0.15, 0.30, 0.60, 0.85, 1.00)
     specs: list[PolicySpec] = [PolicySpec("OracleWeightedP2C", OracleWeightedP2C(), "A")]
     for g in gammas:
+        specs.append(
+            PolicySpec(
+                f"BG-P2C (D-UCB, g={g:.2f})",
+                BGP2C(discount=0.995, use_ucb=True, gamma=g),
+                "A",
+            )
+        )
+        specs.append(
+            PolicySpec(
+                f"BG-P2C (D-Point, g={g:.2f})",
+                BGP2C(discount=0.995, use_ucb=False, gamma=g),
+                "A",
+            )
+        )
         specs.append(
             PolicySpec(
                 f"BG-P2C (SW-UCB, g={g:.2f})",
@@ -406,21 +434,14 @@ def run_gamma_ablation(
                 "A",
             )
         )
-        specs.append(
-            PolicySpec(
-                f"BG-P2C (SW-Point, g={g:.2f})",
-                BGP2C(window_size=500, use_ucb=False, gamma=g),
-                "A",
-            )
-        )
 
-    rates_static = np.array([0.2] * 3 + [1.0] * 7)
-    res_high = evaluate_policies(
+    rates_10x = np.array([0.1] * 3 + [1.0] * 7)
+    res_10x = evaluate_policies(
         specs=specs,
         n_servers=10,
         n_jobs=n_jobs,
-        arrival_rate=0.92 * float(np.sum(rates_static)),
-        initial_rates=rates_static,
+        arrival_rate=0.80 * float(np.sum(rates_10x)),
+        initial_rates=rates_10x,
         n_seeds=n_seeds,
         warmup_jobs=warmup_jobs,
         workers=workers,
@@ -445,7 +466,7 @@ def run_gamma_ablation(
         workers=workers,
     )
     return {
-        "high_load_rho092": res_high,
+        "skew_10x_rho080": res_10x,
         "nonstationary_recovery": res_ns,
     }
 
@@ -493,6 +514,7 @@ def run_fanout_and_scale_ablation(
             PolicySpec("ChoudhuryWeightedRandom", ChoudhuryWeightedRandom(), "A"),
             PolicySpec("BG-P2C (D-UCB, d=2)", BGP2C(d=2, discount=disc), "A"),
             PolicySpec("BG-P2C (SW-UCB, d=2)", BGP2C(d=2, window_size=win), "A"),
+            PolicySpec("OracleWeightedP2C (d=3)", OracleWeightedP2C(d=3), "A"),
             PolicySpec("BG-P2C (D-UCB, d=3)", BGP2C(d=3, discount=disc), "A"),
         ]
 
@@ -564,11 +586,16 @@ def run_pareto_and_observability_ablation(
     return results
 
 
-def format_summary_table(title: str, summaries: Sequence[PolicySummary]) -> str:
+def format_summary_table(
+    title: str,
+    summaries: Sequence[PolicySummary],
+    show_median: bool = False,
+) -> str:
     """Format PolicySummary rows into a concise aligned ASCII table."""
     has_rec = any(s.recovery_time is not None for s in summaries)
     header = (
         f"{'Policy':29s} {'Mean':>14s} {'p95':>14s} {'p99':>14s} {'Q-Regret':>14s}"
+        + (f" {'p99 Med[IQR]':>16s}" if show_median else "")
         + (f" {'RecTime':>14s}" if has_rec else "")
     )
     lines = [f"\n=== {title} ===", header, "-" * len(header)]
@@ -580,6 +607,8 @@ def format_summary_table(title: str, summaries: Sequence[PolicySummary]) -> str:
             f"{s.p99_sojourn.fmt():>14s} "
             f"{s.queue_regret.fmt():>14s}"
         )
+        if show_median:
+            row += f" {s.p99_sojourn.fmt_med():>16s}"
         if has_rec:
             rec_str = s.recovery_time.fmt(1) if s.recovery_time is not None else "-"
             row += f" {rec_str:>14s}"
@@ -662,7 +691,13 @@ def main() -> None:
             k: [summary_to_dict(s) for s in v] for k, v in pareto_res.items()
         }
         for label, summaries in pareto_res.items():
-            print(format_summary_table(f"Pareto & Observability: {label} ({args.seeds} seeds)", summaries))
+            print(
+                format_summary_table(
+                    f"Pareto & Observability: {label} ({args.seeds} seeds)",
+                    summaries,
+                    show_median=True,
+                )
+            )
 
     if args.out_json:
         out_path = Path(args.out_json)

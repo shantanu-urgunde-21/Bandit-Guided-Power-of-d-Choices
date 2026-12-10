@@ -235,16 +235,26 @@ class TestBGP2C(unittest.TestCase):
         self.assertLess(res_bg3.mean_sojourn, res_bg2.mean_sojourn)
 
     def test_week4_ablation_json_serialization(self) -> None:
+        res_g1 = run_simulation(
+            BGP2C(gamma=1.0), 4, 500, 2.0, [1.0, 1.0, 1.0, 1.0], seed=0, warmup_jobs=50
+        )
+        self.assertGreater(res_g1.mean_sojourn, 0.0)
+
         gamma_res = run_gamma_ablation(
             n_seeds=2, n_jobs=2_000, warmup_jobs=400, workers=1
         )
-        self.assertIn("high_load_rho092", gamma_res)
+        self.assertIn("skew_10x_rho080", gamma_res)
         self.assertIn("nonstationary_recovery", gamma_res)
         serialized = {
             k: [summary_to_dict(s) for s in v] for k, v in gamma_res.items()
         }
         roundtrip = json.loads(json.dumps(serialized))
-        self.assertEqual(len(roundtrip["high_load_rho092"]), 11)
+        self.assertEqual(len(roundtrip["skew_10x_rho080"]), 25)
+        row0 = roundtrip["skew_10x_rho080"][0]
+        self.assertIn("median", row0["mean_sojourn"])
+        self.assertIn("iqr", row0["mean_sojourn"])
+        self.assertIn("median", row0["p99_sojourn"])
+        self.assertIn("iqr", row0["p99_sojourn"])
         self.assertIsNotNone(roundtrip["nonstationary_recovery"][1]["recovery_time"])
 
 

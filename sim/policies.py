@@ -325,8 +325,8 @@ class OracleWeightedP2C(Policy):
     def __init__(self, d: int = 2, gamma: float = 0.0) -> None:
         if d < 1:
             raise ValueError(f"d must be >= 1, got {d}")
-        if not (0.0 <= gamma < 1.0):
-            raise ValueError(f"gamma must be in [0, 1), got {gamma}")
+        if not (0.0 <= gamma <= 1.0):
+            raise ValueError(f"gamma must be in [0, 1], got {gamma}")
         self.d = d
         self.gamma = gamma
         self.max_probes = d
@@ -374,8 +374,8 @@ class ChoudhuryWeightedRandom(Policy):
         window_size: int | None = None,
         arrival_rate: float | None = None,
     ) -> None:
-        if not (0.0 <= gamma < 1.0):
-            raise ValueError(f"gamma must be in [0, 1), got {gamma}")
+        if not (0.0 <= gamma <= 1.0):
+            raise ValueError(f"gamma must be in [0, 1], got {gamma}")
         if not (0.0 < discount <= 1.0):
             raise ValueError(f"discount must be in (0, 1], got {discount}")
         if ucb_c < 0.0:
@@ -462,8 +462,8 @@ class BGP2C(Policy):
     ) -> None:
         if d < 1:
             raise ValueError(f"d must be >= 1, got {d}")
-        if not (0.0 <= gamma < 1.0):
-            raise ValueError(f"gamma must be in [0, 1), got {gamma}")
+        if not (0.0 <= gamma <= 1.0):
+            raise ValueError(f"gamma must be in [0, 1], got {gamma}")
         if not (0.0 < discount <= 1.0):
             raise ValueError(f"discount must be in (0, 1], got {discount}")
         if window_size is not None and window_size < 1:

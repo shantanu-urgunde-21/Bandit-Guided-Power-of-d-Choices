@@ -37,7 +37,7 @@
 Using the Stage 2 probe $Q_k(t_{\text{arr}, n})$, form the queue-normalized service-time proxy:
 $$\tilde{X}_{k,n} = \frac{W_{k,n}}{Q_k(t_{\text{arr}, n}) + 1}$$
 - **$M/M/1$ (Exponential):** By memorylessness, the active job's residual service time has mean $1/\mu_k$, so $\mathbb{E}[\tilde{X}_{k,n} \mid Q_k(t_{\text{arr}, n})] = 1/\mu_k$ is strictly unbiased without relying on single-dispatcher Lindley inter-departure reconstruction.
-- **$M/G/1$ (Pareto / Heavy-Tailed):** When $Q_k(t_{\text{arr}, n}) > 0$, the inspection paradox inflates expected residual service time to $\frac{\mathbb{E}[S^2]}{2\mathbb{E}[S]\mu_k} > \frac{1}{\mu_k}$, causing $\tilde{X}_{k,n}$ to overestimate $1/\mu_k$ (conservative underestimate of $\mu_k$). When $Q_k(t_{\text{arr}, n}) = 0$, $\tilde{X}_{k,n} = W_{k,n} = X_{k,n}$ is exact.
+- **$M/G/1$ (Pareto / Heavy-Tailed):** Distinguish finite-variance heavy tails ($\alpha > 2$, where $\mathbb{E}[S^2] < \infty$) from infinite-variance heavy tails ($1 < \alpha \le 2$, where $\mathbb{E}[S^2] = \infty$). When $Q_k(t_{\text{arr}, n}) > 0$ and $\alpha > 2$, the inspection paradox inflates expected residual service time to $\frac{\mathbb{E}[S^2]}{2\mathbb{E}[S]\mu_k} > \frac{1}{\mu_k}$, causing $\tilde{X}_{k,n}$ to overestimate $1/\mu_k$ (conservative underestimate of $\mu_k$); for $\alpha \le 2$, expected residual time diverges while empirical cross-seed distributions follow an $\alpha$-stable law rather than a Gaussian CLT limit (report non-parametric median/IQR alongside mean $\pm$ CI). When $Q_k(t_{\text{arr}, n}) = 0$, $\tilde{X}_{k,n} = W_{k,n} = X_{k,n}$ is exact.
 
 ### 3.3 Invert-Once Rule, No IPW, & Non-Stationary Trackers
 - **Invert-Once Rule:** Maintain the non-stationary mean of service-time observations $Y_{k,m} \in \{X_{k,m}, \tilde{X}_{k,m}\}$ as $\hat{s}_k(t) \approx 1/\mu_k$, and invert once: $\hat{\mu}_k(t) = 1 / \hat{s}_k(t)$. Never average per-sample reciprocals $1/Y_{k,m}$.
@@ -53,7 +53,7 @@ $$\tilde{X}_{k,n} = \frac{W_{k,n}}{Q_k(t_{\text{arr}, n}) + 1}$$
 1. **Stage 1 (Non-Stationary Probing Distribution):**
    Compute score $\tilde{\mu}_k(t) = \hat{\mu}_k(t)$ (`use_ucb=False`) or the scale-invariant multiplicative UCB score (`use_ucb=True`, matching $\text{SE}(\hat{\mu}_k) \propto \mu_k$):
    $$\tilde{\mu}_k(t) = \hat{\mu}_k(t)\left(1 + c\sqrt{\frac{\ln \max(e, N_{\text{eff}}(t))}{\max(n_{\text{eff}, k}(t), \epsilon)}}\right)$$
-   Form probing probabilities with exploration floor $\gamma \in [0, 1)$:
+   Form probing probabilities with exploration floor $\gamma \in [0, 1]$ ($\gamma = 1$ recovers uniform Stage 1 probing):
    $$p_{t, k} = (1 - \gamma)\frac{\tilde{\mu}_k(t)}{\sum_{j=1}^N \tilde{\mu}_j(t)} + \frac{\gamma}{N}$$
    Sample $d$ distinct candidates $S_t$ sequentially without replacement from $p_t$ (Plackett-Luce).
 2. **Stage 2 (Live Queue-Weighted Dispatch):**
