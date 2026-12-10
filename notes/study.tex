@@ -1,9 +1,11 @@
 \documentclass[10pt,twocolumn]{article}
-\usepackage[margin=0.72in]{geometry}
+\usepackage[margin=0.68in]{geometry}
 \usepackage{amsmath,amssymb,graphicx}
+\setlength{\textfloatsep}{8pt plus 2pt minus 2pt}
+\setlength{\dbltextfloatsep}{8pt plus 2pt minus 2pt}
 
 \title{Bandit-Guided Power-of-$d$-Choices: An Empirical Study of Two-Stage Load Balancing in Unknown, Non-Stationary Queues}
-\author{BG-P2C Technical Research Note}
+\author{Shantanu Urgunde \\ B.Tech Mathematics \& Computing, IIT Goa}
 \date{}
 
 \begin{document}
@@ -91,7 +93,7 @@ where $N_{\text{eff}}(t) = \sum_{j=1}^N n_{\text{eff},j}(t)$. For fleet scaling 
 \begin{equation}
     P_{\text{coll}}(\gamma) \ge \prod_{r=0}^{d-1} \frac{\gamma(M_{\text{slow}} - r)}{N - r\gamma},
 \end{equation}
-\emph{which equals $\binom{M_{\text{slow}}}{d}/\binom{N}{d}$ under uniform probing ($\gamma = 1$). Whenever $\lambda \cdot P_{\text{coll}}(\gamma) \ge \mu_{\text{slow}}^{\text{tot}}$, $\mathcal{S}_{\text{slow}}$ is transient/unstable regardless of Stage~2 queue comparison.}
+\emph{which equals $\binom{M_{\text{slow}}}{d}/\binom{N}{d}$ under uniform probing ($\gamma = 1$). Whenever $\lambda \cdot P_{\text{coll}}(\gamma) \ge \mu_{\text{slow}}^{\text{tot}}$, $\mathcal{S}_{\text{slow}}$ is unstable (non-positive-recurrent) regardless of Stage~2 queue comparison.}
 
 \emph{Proof sketch.} Since $p_{t,k} \ge \gamma/N$ for all $k \in \mathcal{S}_{\text{slow}}$, after $r$ slow draws the remaining total mass is at most $(N - r\gamma)/N$ while remaining slow mass is at least $\gamma(M_{\text{slow}} - r)/N$. Multiplying conditional bounds over $r = 0, \dots, d-1$ yields the product bound. $\square$
 
