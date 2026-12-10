@@ -1,6 +1,6 @@
 # Bandit-Guided Power-of-$d$-Choices (BG-P2C)
 
-Exploratory research note, discrete-event simulator, and mean-field fluid analysis for two-stage adaptive load balancing across parallel FIFO queues with unknown, heterogeneous, and non-stationary service rates $\mu_1(t), \dots, \mu_N(t)$.
+Exploratory research note (notes/study.xx), discrete-event simulator, and mean-field fluid analysis for two-stage adaptive load balancing across parallel FIFO queues with unknown, heterogeneous, and non-stationary service rates $\mu_1(t), \dots, \mu_N(t)$.
 
 ## Repository Layout
 
@@ -20,16 +20,19 @@ Exploratory research note, discrete-event simulator, and mean-field fluid analys
 Requires Python 3.12+, `numpy`, and `matplotlib` (for figures).
 
 Run the full verification test suite:
+
 ```bash
 python -m unittest discover -s tests -v
 ```
 
 Run the 20-seed DES benchmark suite and save JSON results:
+
 ```bash
 python -m sim.experiments --seeds 20 --suite all --out-json results/sweeps_20seeds.json
 ```
 
 Regenerate DES study figures and the $N \to \infty$ mean-field convergence plot:
+
 ```bash
 python -m sim.plots --json results/sweeps_20seeds.json --out-dir notes/figures
 python scripts/mean_field_solver.py --json results/sweeps_20seeds.json --out-fig notes/figures/fig5_mean_field_convergence.png
